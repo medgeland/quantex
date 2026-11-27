@@ -20,14 +20,14 @@ from pathlib import Path
 import httpx
 
 DEFAULT_MODELS = {
-    "gemini": "gemini-3.8-flash",
+    "gemini": "gemini-3.5-flash",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-sonnet-4-5",
     "ollama": "qwen2.5:14b",
 }
 
 
-FALLBACKS = {"gemini": "gemini-3.7-flash,gemini-3.5-flash,gemini-flash-latest"}
+FALLBACKS = {"gemini": "gemini-3.7-flash,gemini-3.8-flash,gemini-flash-latest"}
 
 
 class LLMError(RuntimeError):

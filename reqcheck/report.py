@@ -55,6 +55,8 @@ def _finding_block(f: Finding) -> list[str]:
         out.append(f"- **Рекомендация:** {f.recommendation}")
     if f.scope == "set" and f.related:
         out.append(f"- **Затронутые требования:** {', '.join(f.related)}")
+    if f.merged:
+        out.append(f"- **Объединено с дублями ({len(f.merged)}):** " + "; ".join(_esc(t) for t in f.merged))
     out.append("")
     return out
 
@@ -103,7 +105,7 @@ def render(res: Result) -> str:
       "требования, (3) проверяет каждое требование по 9 критериям ISO 29148 п. 5.2.5, (4) проверяет набор по "
       "критериям п. 5.2.6 и IEEE 830 п. 4.3.5–4.3.8 и строит матрицу покрытия критериями приёмки, "
       "(5) привязывает каждую цитату к строке документа и отбрасывает непривязанные, (6) отдаёт реестр "
-      "независимому проверяющему (maker–checker) для отсева ложных срабатываний, (7) формирует заключение. "
+      "независимому проверяющему (maker–checker) для отсева ложных срабатываний и объединяет дубли одного дефекта, (7) формирует заключение. "
       "Риск нарушения = влияние × вероятность (1–5 × 1–5): 🔴 ≥ 15, 🟠 8–14, 🟡 ≤ 7. "
       "«стр. N» — номер строки в исходном файле.\n")
 
@@ -120,22 +122,39 @@ def render(res: Result) -> str:
     # ------------------------------------------------------------ 3. каждое
     a("## 3. Проверка каждого требования\n")
     keys = list(INDIVIDUAL)
+    xref_all: dict[str, list[str]] = {}
+    for f in fs:
+        if f.scope == "set":
+            for rid in {m[0] for m in f.marks} | set(f.related):
+                xref_all.setdefault(rid, []).append(f.fid)
     a("### 3.1. Матрица критериев\n")
     a("| ID | " + " | ".join(SHORT[k] for k in keys) + " | Нарушений |")
     a("| :--- |" + " :---: |" * len(keys) + " ---: |")
     for r in res.requirements:
-        a(f"| {r.rid} | " + " | ".join(ICON.get(r.criteria.get(k, "ok"), "✅") for k in keys) + f" | {len(by_req.get(r.rid, []))} |")
+        a(f"| {r.rid} | " + " | ".join(ICON.get(r.criteria.get(k, "ok"), "✅") for k in keys) + f" | {len(by_req.get(r.rid, [])) + len(set(xref_all.get(r.rid, [])))} |")
     a("\n*Столбцы: " + "; ".join(f"{SHORT[k]} — {INDIVIDUAL[k][0]}" for k in keys) + ". ✅ — нарушений нет, ❌ — есть нарушение, — неприменимо.*\n")
 
     a("### 3.2. Нарушения по требованиям\n")
     clean = []
+    xref: dict[str, list[str]] = {}
+    for f in fs:
+        if f.scope == "set":
+            for rid in {m[0] for m in f.marks} | set(f.related):
+                xref.setdefault(rid, []).append(f.fid)
     for r in res.requirements:
         items = by_req.get(r.rid, [])
+        refs = sorted(set(xref.get(r.rid, [])))
         if not items:
-            clean.append(r.rid)
+            (clean.append(r.rid) if not refs else None)
+            if refs:
+                a(f"#### {r.rid} · {_esc(r.doc_id)} — {_esc(r.summary)}\n")
+                a(f"*{_esc(r.section)}, стр. {r.line or '—'}:* «{_esc(r.quote.text)}»\n")
+                a(f"Нарушения этого требования описаны на уровне набора: {', '.join(refs)} (раздел 4).\n")
             continue
         a(f"#### {r.rid} · {_esc(r.doc_id)} — {_esc(r.summary)}\n")
         a(f"*{_esc(r.section)}, стр. {r.line or '—'}:* «{_esc(r.quote.text)}»\n")
+        if refs:
+            a(f"См. также нарушения уровня набора: {', '.join(refs)} (раздел 4).\n")
         for f in sorted(items, key=lambda x: -x.risk):
             L.extend(_finding_block(f))
     if clean:
@@ -175,7 +194,7 @@ def render(res: Result) -> str:
     a("## 5. Сводка\n")
     a("| Показатель | Значение |\n| :--- | ---: |")
     a(f"| Требований выделено | {len(res.requirements)} |")
-    a(f"| Требований с нарушениями | {len(by_req)} |")
+    a(f"| Требований с нарушениями | {len(set(by_req) | set(xref_all))} |")
     a(f"| Нарушений всего (подтверждённых) | {len(fs)} |")
     a(f"| — по отдельным требованиям / по набору | {len(fs) - len(set_fs)} / {len(set_fs)} |")
     for s in ("critical", "major", "minor"):

@@ -63,6 +63,8 @@ class Finding:
     confidence: float | None = None
     decision: str = "unchecked"
     checker_reason: str = ""
+    merged: list[str] = field(default_factory=list)       # заголовки поглощённых дублей
+    marks: list[list[str]] = field(default_factory=list)  # [rid, criterion] для матрицы критериев
 
     def where(self) -> str:
         lines = sorted({q.line for q in self.quotes if q.line})
@@ -117,7 +119,7 @@ def _int(v, default=3) -> int:
 
 
 class Pipeline:
-    def __init__(self, llm: LLM, batch_size: int = 8, challenge: bool = True, agent_version: str = ""):
+    def __init__(self, llm: LLM, batch_size: int = 6, challenge: bool = True, agent_version: str = ""):
         self.llm = llm
         self.batch_size = batch_size
         self.challenge = challenge
@@ -196,16 +198,24 @@ class Pipeline:
             grounded, rejected = self._challenge(grounded, numbered)
             _p(f"      подтверждено {len(grounded)}, отклонено {len(rejected)}")
 
+        # ---- объединение дублей
+        for f in grounded:
+            if f.scope == "req":
+                f.marks = [[rid, f.criterion] for rid in f.related]
+        if len(grounded) > 1:
+            n0 = len(grounded)
+            grounded = self._consolidate(grounded)
+            _p(f"      объединение дублей: {n0} → {len(grounded)}")
+
         # ---- статусы критериев из подтверждённых находок
         for r in reqs:
             for k in INDIVIDUAL:
                 had = r.criteria.get(k, "ok")
                 r.criteria[k] = "na" if had == "na" else "ok"
         for f in grounded:
-            if f.scope == "req":
-                for rid in f.related:
-                    if rid in req_map and f.criterion in INDIVIDUAL:
-                        req_map[rid].criteria[f.criterion] = "violation"
+            for rid, crit in f.marks:
+                if rid in req_map and crit in INDIVIDUAL:
+                    req_map[rid].criteria[crit] = "violation"
         for k in SET:
             set_criteria[k] = "violation" if any(f.scope == "set" and f.criterion == k for f in grounded) else "ok"
 
@@ -318,6 +328,49 @@ class Pipeline:
         for n, f in enumerate(kept, 1):
             f.fid = f"F-{n:03d}"
         return kept, rejected
+
+    def _consolidate(self, fs: list[Finding]) -> list[Finding]:
+        by_id = {f.fid: f for f in fs}
+        reg = "\n".join(
+            f"{f.fid} | {'набор' if f.scope == 'set' else ','.join(f.related)} | {f.criterion} | {f.where()} | {f.title} | {f.problem[:220]}"
+            for f in fs
+        )
+        try:
+            data = self.llm.json(prompts.ROLE, prompts.CONSOLIDATE.format(findings=reg), tag="объединение дублей")
+        except Exception as e:
+            _p(f"  ! объединение дублей пропущено: {e}")
+            return fs
+        gone: set[str] = set()
+        for g in (data.get("groups") or []) if isinstance(data, dict) else []:
+            keep = by_id.get(str(g.get("keep", "")).strip())
+            if not keep or keep.fid in gone:
+                continue
+            for d in g.get("duplicates") or []:
+                dup = by_id.get(str(d).strip())
+                if not dup or dup is keep or dup.fid in gone:
+                    continue
+                gone.add(dup.fid)
+                keep.merged.append(dup.title)
+                keep.marks += dup.marks
+                keep.related = sorted(set(keep.related) | set(dup.related))
+                have = {q.line for q in keep.quotes}
+                for q in dup.quotes:
+                    if q.line not in have and len(keep.quotes) < 5:
+                        keep.quotes.append(q)
+                        have.add(q.line)
+                if dup.risk > keep.risk:
+                    keep.impact, keep.likelihood, keep.risk, keep.severity = dup.impact, dup.likelihood, dup.risk, dup.severity
+                if dup.scope == "set" and keep.scope == "req" and dup.criterion in SET:
+                    keep.scope, keep.criterion = "set", dup.criterion
+            if g.get("title") and keep.merged:
+                keep.title = str(g["title"]).strip()
+        kept = [f for f in fs if f.fid not in gone]
+        for f in kept:
+            f.quotes.sort(key=lambda q: q.line or 0)
+        kept.sort(key=lambda x: (x.scope != "set", -x.risk))
+        for n, f in enumerate(kept, 1):
+            f.fid = f"F-{n:03d}"
+        return kept
 
     def _opinion(self, doc: Document, reqs: list[Requirement], fs: list[Finding]) -> dict:
         reg = "\n".join(f"{f.fid} | {f.risk} ({f.severity}) | {f.criterion} | {f.title} | {f.where()}" for f in fs)
