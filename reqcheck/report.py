@@ -94,6 +94,8 @@ def render(res: Result) -> str:
         ("Модель", f"{res.llm.provider} / `{res.llm.primary}` (temperature {res.llm.temperature})"
                    + (" · фактически ответили: " + ", ".join(f"`{m}` ×{n}" for m, n in st.models_used.items())
                       if set(st.models_used) - {res.llm.primary} else "")),
+        *([("Источник ответов", f"{st.cached} из {st.calls + st.cached} ответов модели взяты из кэша `.cache/` — "
+            "сохранённых ответов предыдущего полного прогона того же документа той же версией промптов")] if st.cached else []),
         ("Версия агента", f"reqcheck `{res.agent_version}`"),
         ("Вызовов LLM", f"{st.calls} (+ {st.cached} из кэша), токенов: вход {_n(st.input_tokens)}, выход {_n(st.output_tokens)}"),
         ("Стандарты", "ISO/IEC/IEEE 29148:2018 п. 5.2.5, 5.2.6; IEEE Std 830-1998 п. 4.3"),

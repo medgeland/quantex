@@ -91,7 +91,13 @@ class LLM:
             if f.exists():
                 self.stats.cached += 1
                 self._say(f"  · {tag}: из кэша")
-                return json.loads(f.read_text(encoding="utf-8"))
+                blob = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(blob, dict) and "_model" in blob and "data" in blob:
+                    m = f"{blob['_model']} (кэш)"
+                    self.stats.models_used[m] = self.stats.models_used.get(m, 0) + 1
+                    return blob["data"]
+                self.stats.models_used["кэш прошлого прогона"] = self.stats.models_used.get("кэш прошлого прогона", 0) + 1
+                return blob
 
         last_err: Exception | None = None
         fails_on_model = 0
@@ -101,7 +107,7 @@ class LLM:
                 data = parse_json(raw)
                 if self.cache:
                     self.cache.mkdir(parents=True, exist_ok=True)
-                    (self.cache / f"{key}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                    (self.cache / f"{key}.json").write_text(json.dumps({"_model": self.model, "data": data}, ensure_ascii=False), encoding="utf-8")
                 return data
             except _Retry as e:
                 last_err = e
