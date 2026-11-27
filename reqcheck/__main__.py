@@ -12,8 +12,13 @@ from . import __version__
 def agent_version() -> str:
     root = Path(__file__).resolve().parent.parent
     try:
-        v = subprocess.run(["git", "describe", "--tags", "--always", "--dirty"], cwd=root,
+        v = subprocess.run(["git", "describe", "--tags", "--always"], cwd=root,
                            capture_output=True, text=True, timeout=5).stdout.strip()
+        # «-dirty» только если изменён код агента (не отчёты и не документы)
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "reqcheck", "requirements.txt"], cwd=root,
+                               capture_output=True, text=True, timeout=5).stdout.strip()
+        if v and dirty:
+            v += "-dirty"
         if v:
             return f"{__version__} ({v})"
     except Exception:
